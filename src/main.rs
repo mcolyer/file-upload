@@ -1,0 +1,349 @@
+use axum::{
+    extract::Multipart,
+    http::StatusCode,
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Router,
+};
+use std::{env, net::SocketAddr, path::Path};
+use tokio::fs::File;
+use tokio::io::AsyncWriteExt;
+use tracing_subscriber;
+
+const HTML_PAGE: &str = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>File Upload Server</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+        .container {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            padding: 40px;
+            max-width: 500px;
+            width: 100%;
+        }
+        h1 {
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 28px;
+            text-align: center;
+        }
+        p {
+            color: #666;
+            margin-bottom: 30px;
+            text-align: center;
+        }
+        .upload-area {
+            border: 2px dashed #667eea;
+            border-radius: 8px;
+            padding: 40px;
+            text-align: center;
+            background: #f8f9ff;
+            margin-bottom: 20px;
+            transition: all 0.3s ease;
+        }
+        .upload-area:hover {
+            border-color: #764ba2;
+            background: #f0f1ff;
+        }
+        .upload-area.dragging {
+            border-color: #764ba2;
+            background: #e8e9ff;
+        }
+        input[type="file"] {
+            display: none;
+        }
+        .file-label {
+            display: inline-block;
+            padding: 12px 30px;
+            background: #667eea;
+            color: white;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 500;
+            transition: all 0.3s ease;
+        }
+        .file-label:hover {
+            background: #764ba2;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+        button {
+            width: 100%;
+            padding: 14px;
+            background: #667eea;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+        button:hover {
+            background: #764ba2;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+            transform: none;
+        }
+        .message {
+            margin-top: 20px;
+            padding: 12px;
+            border-radius: 6px;
+            text-align: center;
+            display: none;
+        }
+        .message.success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .message.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .file-list {
+            margin-top: 15px;
+            font-size: 14px;
+            color: #666;
+        }
+        .file-item {
+            padding: 8px;
+            background: white;
+            margin: 5px 0;
+            border-radius: 4px;
+            border: 1px solid #e0e0e0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📁 File Upload</h1>
+        <p>Upload files to the server</p>
+
+        <form id="uploadForm" enctype="multipart/form-data">
+            <div class="upload-area" id="uploadArea">
+                <label for="fileInput" class="file-label">Choose Files</label>
+                <input type="file" id="fileInput" name="files" multiple>
+                <p style="margin-top: 15px; font-size: 14px; color: #999;">or drag and drop files here</p>
+                <div class="file-list" id="fileList"></div>
+            </div>
+            <button type="submit" id="uploadButton">Upload Files</button>
+        </form>
+
+        <div class="message" id="message"></div>
+    </div>
+
+    <script>
+        const form = document.getElementById('uploadForm');
+        const fileInput = document.getElementById('fileInput');
+        const uploadArea = document.getElementById('uploadArea');
+        const fileList = document.getElementById('fileList');
+        const message = document.getElementById('message');
+        const uploadButton = document.getElementById('uploadButton');
+
+        fileInput.addEventListener('change', updateFileList);
+
+        function updateFileList() {
+            fileList.innerHTML = '';
+            if (fileInput.files.length > 0) {
+                for (let file of fileInput.files) {
+                    const item = document.createElement('div');
+                    item.className = 'file-item';
+                    item.textContent = `${file.name} (${formatBytes(file.size)})`;
+                    fileList.appendChild(item);
+                }
+            }
+        }
+
+        function formatBytes(bytes) {
+            if (bytes === 0) return '0 Bytes';
+            const k = 1024;
+            const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+        }
+
+        // Drag and drop
+        uploadArea.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadArea.classList.add('dragging');
+        });
+
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('dragging');
+        });
+
+        uploadArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('dragging');
+            fileInput.files = e.dataTransfer.files;
+            updateFileList();
+        });
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+
+            if (fileInput.files.length === 0) {
+                showMessage('Please select files to upload', 'error');
+                return;
+            }
+
+            const formData = new FormData();
+            for (let file of fileInput.files) {
+                formData.append('files', file);
+            }
+
+            uploadButton.disabled = true;
+            uploadButton.textContent = 'Uploading...';
+
+            try {
+                const response = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                if (response.ok) {
+                    const result = await response.text();
+                    showMessage(result, 'success');
+                    fileInput.value = '';
+                    fileList.innerHTML = '';
+                } else {
+                    const error = await response.text();
+                    showMessage(`Upload failed: ${error}`, 'error');
+                }
+            } catch (error) {
+                showMessage(`Upload failed: ${error.message}`, 'error');
+            } finally {
+                uploadButton.disabled = false;
+                uploadButton.textContent = 'Upload Files';
+            }
+        });
+
+        function showMessage(text, type) {
+            message.textContent = text;
+            message.className = `message ${type}`;
+            message.style.display = 'block';
+            setTimeout(() => {
+                message.style.display = 'none';
+            }, 5000);
+        }
+    </script>
+</body>
+</html>"#;
+
+async fn index_handler() -> Html<&'static str> {
+    Html(HTML_PAGE)
+}
+
+async fn upload_handler(mut multipart: Multipart) -> Result<Response, (StatusCode, String)> {
+    let mut uploaded_files = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| (StatusCode::BAD_REQUEST, format!("Failed to read field: {}", err)))?
+    {
+        let file_name = field.file_name().map(|s| s.to_string());
+
+        if let Some(file_name) = file_name {
+            // Sanitize filename to prevent directory traversal
+            let safe_filename = Path::new(&file_name)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or((
+                    StatusCode::BAD_REQUEST,
+                    format!("Invalid filename: {}", file_name),
+                ))?;
+
+            // Get the data
+            let data = field
+                .bytes()
+                .await
+                .map_err(|err| (StatusCode::BAD_REQUEST, format!("Failed to read file data: {}", err)))?;
+
+            // Write to current directory
+            let mut file = File::create(safe_filename).await.map_err(|err| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to create file {}: {}", safe_filename, err),
+                )
+            })?;
+
+            file.write_all(&data).await.map_err(|err| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to write file {}: {}", safe_filename, err),
+                )
+            })?;
+
+            uploaded_files.push(safe_filename.to_string());
+        }
+    }
+
+    if uploaded_files.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "No files uploaded".to_string()));
+    }
+
+    let message = format!(
+        "Successfully uploaded {} file(s): {}",
+        uploaded_files.len(),
+        uploaded_files.join(", ")
+    );
+
+    Ok((StatusCode::OK, message).into_response())
+}
+
+#[tokio::main]
+async fn main() {
+    // Initialize tracing
+    tracing_subscriber::fmt::init();
+
+    // Get port from environment variable or use default
+    let port: u16 = env::var("PORT")
+        .unwrap_or_else(|_| "8080".to_string())
+        .parse()
+        .expect("PORT must be a valid number");
+
+    // Build the router
+    let app = Router::new()
+        .route("/", get(index_handler))
+        .route("/upload", post(upload_handler));
+
+    // Bind to all interfaces
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+
+    println!("🚀 File upload server running on http://0.0.0.0:{}", port);
+    println!("📁 Files will be saved to: {}", env::current_dir().unwrap().display());
+
+    // Start the server
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("Failed to bind to address");
+
+    axum::serve(listener, app)
+        .await
+        .expect("Server failed to start");
+}
