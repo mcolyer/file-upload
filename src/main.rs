@@ -8,6 +8,7 @@ use axum::{
 use std::{env, net::SocketAddr, path::Path};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
+use tracing::{info, error};
 use tracing_subscriber;
 
 const HTML_PAGE: &str = r#"<!DOCTYPE html>
@@ -310,10 +311,16 @@ async fn upload_handler(mut multipart: Multipart) -> Result<Response, (StatusCod
             let data = field
                 .bytes()
                 .await
-                .map_err(|err| (StatusCode::BAD_REQUEST, format!("Failed to read file data: {}", err)))?;
+                .map_err(|err| {
+                    error!("Failed to read file data for {}: {}", safe_filename, err);
+                    (StatusCode::BAD_REQUEST, format!("Failed to read file data: {}", err))
+                })?;
+
+            let file_size = data.len();
 
             // Write to current directory
             let mut file = File::create(safe_filename).await.map_err(|err| {
+                error!("Failed to create file {}: {}", safe_filename, err);
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("Failed to create file {}: {}", safe_filename, err),
@@ -321,17 +328,20 @@ async fn upload_handler(mut multipart: Multipart) -> Result<Response, (StatusCod
             })?;
 
             file.write_all(&data).await.map_err(|err| {
+                error!("Failed to write file {}: {}", safe_filename, err);
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("Failed to write file {}: {}", safe_filename, err),
                 )
             })?;
 
+            info!("Uploaded file: {} ({} bytes)", safe_filename, file_size);
             uploaded_files.push(safe_filename.to_string());
         }
     }
 
     if uploaded_files.is_empty() {
+        error!("Upload request with no files");
         return Err((StatusCode::BAD_REQUEST, "No files uploaded".to_string()));
     }
 
@@ -340,6 +350,8 @@ async fn upload_handler(mut multipart: Multipart) -> Result<Response, (StatusCod
         uploaded_files.len(),
         uploaded_files.join(", ")
     );
+
+    info!("Upload complete: {} file(s)", uploaded_files.len());
 
     Ok((StatusCode::OK, message).into_response())
 }
