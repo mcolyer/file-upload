@@ -147,7 +147,7 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
             <div class="upload-area" id="uploadArea">
                 <label for="fileInput" class="file-label">Choose Files</label>
                 <input type="file" id="fileInput" name="files" multiple>
-                <p style="margin-top: 15px; font-size: 14px; color: #999;">or drag and drop files here</p>
+                <p style="margin-top: 15px; font-size: 14px; color: #999;">or drag and drop files here, or paste an image (Ctrl/Cmd+V)</p>
                 <div class="file-list" id="fileList"></div>
             </div>
             <button type="submit" id="uploadButton">Upload Files</button>
@@ -166,10 +166,14 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
 
         fileInput.addEventListener('change', updateFileList);
 
+        // Store pasted files separately
+        let pastedFiles = [];
+
         function updateFileList() {
             fileList.innerHTML = '';
-            if (fileInput.files.length > 0) {
-                for (let file of fileInput.files) {
+            const allFiles = [...pastedFiles, ...(fileInput.files || [])];
+            if (allFiles.length > 0) {
+                for (let file of allFiles) {
                     const item = document.createElement('div');
                     item.className = 'file-item';
                     item.textContent = `${file.name} (${formatBytes(file.size)})`;
@@ -203,16 +207,39 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
             updateFileList();
         });
 
+        // Paste event handler
+        document.addEventListener('paste', (e) => {
+            const items = e.clipboardData?.items;
+            if (!items) return;
+
+            for (let item of items) {
+                if (item.type.indexOf('image') !== -1) {
+                    e.preventDefault();
+                    const blob = item.getAsFile();
+                    if (blob) {
+                        // Generate filename with timestamp
+                        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+                        const ext = blob.type.split('/')[1] || 'png';
+                        const file = new File([blob], `pasted-image-${timestamp}.${ext}`, { type: blob.type });
+                        pastedFiles.push(file);
+                        updateFileList();
+                        showMessage(`Image pasted: ${file.name}`, 'success');
+                    }
+                }
+            }
+        });
+
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
 
-            if (fileInput.files.length === 0) {
+            const allFiles = [...pastedFiles, ...(fileInput.files || [])];
+            if (allFiles.length === 0) {
                 showMessage('Please select files to upload', 'error');
                 return;
             }
 
             const formData = new FormData();
-            for (let file of fileInput.files) {
+            for (let file of allFiles) {
                 formData.append('files', file);
             }
 
@@ -229,6 +256,7 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
                     const result = await response.text();
                     showMessage(result, 'success');
                     fileInput.value = '';
+                    pastedFiles = [];
                     fileList.innerHTML = '';
                 } else {
                     const error = await response.text();
