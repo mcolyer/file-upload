@@ -137,6 +137,59 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
             border-radius: 4px;
             border: 1px solid #e0e0e0;
         }
+        .rename-section {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f8f9ff;
+            border-radius: 6px;
+            border: 1px solid #e0e0e0;
+            display: none;
+        }
+        .rename-section.visible {
+            display: block;
+        }
+        .rename-section label {
+            display: block;
+            font-size: 14px;
+            font-weight: 500;
+            color: #333;
+            margin-bottom: 8px;
+        }
+        .rename-container {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .rename-input {
+            flex: 1;
+            padding: 8px 12px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            font-size: 14px;
+            font-family: inherit;
+        }
+        .rename-input:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+        }
+        .rename-input.invalid {
+            border-color: #dc3545;
+        }
+        .extension-display {
+            font-size: 14px;
+            color: #666;
+            font-weight: 500;
+        }
+        .rename-error {
+            margin-top: 6px;
+            font-size: 12px;
+            color: #dc3545;
+            display: none;
+        }
+        .rename-error.visible {
+            display: block;
+        }
     </style>
 </head>
 <body>
@@ -150,6 +203,14 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
                 <input type="file" id="fileInput" name="files" multiple>
                 <p style="margin-top: 15px; font-size: 14px; color: #999;">or drag and drop files here, or paste an image (Ctrl/Cmd+V)</p>
                 <div class="file-list" id="fileList"></div>
+                <div class="rename-section" id="renameSection">
+                    <label for="renameInput">Rename file:</label>
+                    <div class="rename-container">
+                        <input type="text" id="renameInput" class="rename-input" placeholder="filename" autocomplete="off">
+                        <span class="extension-display" id="extensionDisplay"></span>
+                    </div>
+                    <div class="rename-error" id="renameError"></div>
+                </div>
             </div>
             <button type="submit" id="uploadButton">Upload Files</button>
         </form>
@@ -164,8 +225,26 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
         const fileList = document.getElementById('fileList');
         const message = document.getElementById('message');
         const uploadButton = document.getElementById('uploadButton');
+        const renameSection = document.getElementById('renameSection');
+        const renameInput = document.getElementById('renameInput');
+        const extensionDisplay = document.getElementById('extensionDisplay');
+        const renameError = document.getElementById('renameError');
+
+        let singleFileForRename = null;
 
         fileInput.addEventListener('change', updateFileList);
+
+        renameInput.addEventListener('input', () => {
+            const errorMsg = validateBasename(renameInput.value);
+            if (errorMsg) {
+                renameInput.classList.add('invalid');
+                renameError.textContent = errorMsg;
+                renameError.classList.add('visible');
+            } else {
+                renameInput.classList.remove('invalid');
+                renameError.classList.remove('visible');
+            }
+        });
 
         // Store pasted files separately
         let pastedFiles = [];
@@ -173,6 +252,13 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
         function updateFileList() {
             fileList.innerHTML = '';
             const allFiles = [...pastedFiles, ...(fileInput.files || [])];
+
+            if (allFiles.length === 1) {
+                showRenameSection(allFiles[0]);
+            } else {
+                hideRenameSection();
+            }
+
             if (allFiles.length > 0) {
                 for (let file of allFiles) {
                     const item = document.createElement('div');
@@ -189,6 +275,55 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
             const sizes = ['Bytes', 'KB', 'MB', 'GB'];
             const i = Math.floor(Math.log(bytes) / Math.log(k));
             return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+        }
+
+        function splitFilename(filename) {
+            const lastDotIndex = filename.lastIndexOf('.');
+
+            if (lastDotIndex === -1 || lastDotIndex === 0) {
+                return { baseName: filename, extension: '' };
+            }
+
+            const baseName = filename.substring(0, lastDotIndex);
+            const extension = filename.substring(lastDotIndex);
+
+            return { baseName, extension };
+        }
+
+        function validateBasename(basename) {
+            if (!basename || basename.trim() === '') {
+                return 'Filename cannot be empty';
+            }
+
+            const invalidChars = /[<>:"/\\|?*\x00-\x1F]/;
+            if (invalidChars.test(basename)) {
+                return 'Filename contains invalid characters';
+            }
+
+            if (basename.trim() !== basename) {
+                return 'Filename cannot start or end with whitespace';
+            }
+
+            return null;
+        }
+
+        function showRenameSection(file) {
+            singleFileForRename = file;
+            const { baseName, extension } = splitFilename(file.name);
+
+            renameInput.value = baseName;
+            extensionDisplay.textContent = extension;
+            renameSection.classList.add('visible');
+            renameInput.classList.remove('invalid');
+            renameError.classList.remove('visible');
+        }
+
+        function hideRenameSection() {
+            singleFileForRename = null;
+            renameSection.classList.remove('visible');
+            renameInput.value = '';
+            extensionDisplay.textContent = '';
+            renameError.classList.remove('visible');
         }
 
         // Drag and drop
@@ -241,7 +376,21 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
 
             const formData = new FormData();
             for (let file of allFiles) {
-                formData.append('files', file);
+                if (allFiles.length === 1 && singleFileForRename && renameInput.value.trim()) {
+                    const errorMsg = validateBasename(renameInput.value);
+                    if (errorMsg) {
+                        showMessage(`Invalid filename: ${errorMsg}`, 'error');
+                        return;
+                    }
+
+                    const { extension } = splitFilename(file.name);
+                    const newFilename = renameInput.value.trim() + extension;
+
+                    const renamedFile = new File([file], newFilename, { type: file.type });
+                    formData.append('files', renamedFile);
+                } else {
+                    formData.append('files', file);
+                }
             }
 
             uploadButton.disabled = true;
@@ -259,6 +408,7 @@ const HTML_PAGE: &str = r#"<!DOCTYPE html>
                     fileInput.value = '';
                     pastedFiles = [];
                     fileList.innerHTML = '';
+                    hideRenameSection();
                 } else {
                     const error = await response.text();
                     showMessage(`Upload failed: ${error}`, 'error');
